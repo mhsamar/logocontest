@@ -10,6 +10,7 @@ import { getCurrentUser } from "@/lib/auth/session";
 import { getContestBySlug } from "@/lib/contests/browse";
 import { briefFileLimits } from "@/lib/contests/brief-files";
 import { contestRepository } from "@/lib/contests/services";
+import { briefV3On } from "@/lib/brief-v3/store";
 import { getI18n } from "@/lib/i18n/server";
 import { getOnboarding } from "@/lib/onboarding/store";
 import { createAdminClient } from "@/lib/supabase/admin";
@@ -30,6 +31,9 @@ export default async function EditContestPage({ params }: PageProps<"/dashboard/
   if (!contest || !(contest.isOwner || isAdmin)) notFound();
   const record = await contestRepository().findContest(contest.id);
   if (!record) notFound();
+  // A new-wizard logo contest is edited on its new brief page, for its client and for staff alike (owner, 2026-12-02:
+  // this older form showed old fields, not the brief the client wrote).
+  if (record.briefCompletion && record.service === "logo" && (await briefV3On())) redirect(`/contest/${contest.slug}/brief`);
   const back = isAdmin && !contest.isOwner ? `/admin/contests/${contest.slug}` : `/dashboard/contests/${contest.slug}`;
   const open = contest.status === "open";
   // Reference photos (owner, 2026-10-22): the ones already on the contest, and the wizard's limits.

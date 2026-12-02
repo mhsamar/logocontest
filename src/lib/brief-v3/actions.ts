@@ -7,6 +7,7 @@
  * the older brief page. Only the brief's own columns are written, never the status, order or amounts.
  */
 import { refresh } from "next/cache";
+import { adminUser, audit } from "@/lib/admin/core";
 import { getCurrentUser } from "@/lib/auth/session";
 import { contestRepository } from "@/lib/contests/services";
 import type { ContestRecord } from "@/lib/contests/service";
@@ -22,16 +23,21 @@ import { BRIEF_LIMITS, BRIEF_SOURCES, cleanBriefText, countDone, countWords, typ
 type Result<T = object> = ({ ok: true } & T) | { ok: false; error: MessageKey };
 const UUID = /^[0-9a-f-]{36}$/i;
 
-/** The client's own contest whose brief can still change. */
-async function ownOpenBrief(contestId: unknown): Promise<{ ok: true; contest: ContestRecord; userId: string } | { ok: false; error: MessageKey }> {
+/**
+ * The client's own contest whose brief can still change, or any such contest for staff with Contests › Manage (owner,
+ * 2026-12-02: Admin › contest › Edit details opened the older form for a new-brief contest).
+ */
+async function ownOpenBrief(contestId: unknown): Promise<{ ok: true; contest: ContestRecord; userId: string; isAdmin: boolean } | { ok: false; error: MessageKey }> {
   if (!isSupabaseConfigured()) return { ok: false, error: "auth.errors.notConfigured" };
   if (typeof contestId !== "string" || !UUID.test(contestId)) return { ok: false, error: "wizard.errors.notSaved" };
   const user = await getCurrentUser();
-  if (!user || user.role !== "client" || user.status === "banned") return { ok: false, error: "wizard.errors.signInAgain" };
+  if (!user || user.status === "banned") return { ok: false, error: "wizard.errors.signInAgain" };
+  const staff = user.role === "admin" ? await adminUser("contests.manage") : null;
+  if (!staff && user.role !== "client") return { ok: false, error: "wizard.errors.signInAgain" };
   const contest = await contestRepository().findContest(contestId);
-  if (!contest || contest.clientId !== user.id || contest.service !== "logo") return { ok: false, error: "wizard.errors.notSaved" };
+  if (!contest || (!staff && contest.clientId !== user.id) || contest.service !== "logo") return { ok: false, error: "wizard.errors.notSaved" };
   if (!briefOpen(contest.status)) return { ok: false, error: "briefV3.errors.locked" };
-  return { ok: true, contest, userId: user.id };
+  return { ok: true, contest, userId: user.id, isAdmin: Boolean(staff) };
 }
 
 /** ✎ Edit saved: the logo name, the text and the category. Designers of a live contest are told once per save. */
@@ -76,6 +82,7 @@ export async function v3SaveMyBrief(input: BriefInput & { contestId: string; sou
   }
   // The older "your brief is on our defaults" banner has nothing left to ask.
   await acceptBrief(own.contest.id);
+  if (own.isAdmin) await audit(own.userId, "edit_brief", "contest", own.contest.id, { brand: name });
   if (own.contest.status === "open") await notify(await contestDesignerIds(own.contest.id), "brief_updated", { brand: name }, `/contest/${own.contest.slug}?tab=brief`, own.userId);
   refresh();
   return { ok: true };
@@ -95,6 +102,7 @@ export async function v3SendBriefUpdate(input: { contestId: string; text: string
     console.error("[brief-v3] update:", error?.message);
     return { ok: false, error: "wizard.errors.notSaved" };
   }
+  if (own.isAdmin) await audit(own.userId, "edit_brief", "contest", own.contest.id, { update: true, words });
   if (own.contest.status === "open") await notify(await contestDesignerIds(own.contest.id), "brief_updated", { brand: own.contest.brief.brandName }, `/contest/${own.contest.slug}?tab=brief`, own.userId);
   refresh();
   return { ok: true, update: { id: data.id as string, text, createdAt: data.created_at as string } };

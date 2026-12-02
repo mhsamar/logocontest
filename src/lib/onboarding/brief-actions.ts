@@ -7,6 +7,7 @@
  * with Edit details.
  */
 import { refresh } from "next/cache";
+import { adminUser, audit } from "@/lib/admin/core";
 import { getCurrentUser } from "@/lib/auth/session";
 import { cleanBrief, validateBriefStepV2, type Brief, type FieldErrors } from "@/lib/contests/brief";
 import type { ContestRecord } from "@/lib/contests/service";
@@ -26,16 +27,19 @@ type Result<T = object> = ({ ok: true } & T) | { ok: false; error: MessageKey; e
 
 /** While its brief can change: unpaid, waiting for approval, or live (not once judging starts). */
 
-/** The client's own onboarding v2 contest whose brief can still change. */
-async function ownBrief(contestId: unknown): Promise<{ ok: true; contest: ContestRecord; userId: string } | { ok: false; error: MessageKey }> {
+/** The client's own onboarding v2 contest whose brief can still change, or any such contest for staff with Contests ›
+ * Manage (owner, 2026-12-02: the new brief page's pictures for an admin). */
+async function ownBrief(contestId: unknown): Promise<{ ok: true; contest: ContestRecord; userId: string; isAdmin: boolean } | { ok: false; error: MessageKey }> {
   if (!isSupabaseConfigured()) return { ok: false, error: "auth.errors.notConfigured" };
   if (typeof contestId !== "string" || !/^[0-9a-f-]{36}$/i.test(contestId)) return { ok: false, error: "wizard.errors.notSaved" };
   const user = await getCurrentUser();
-  if (!user || user.role !== "client" || user.status === "banned") return { ok: false, error: "wizard.errors.signInAgain" };
+  if (!user || user.status === "banned") return { ok: false, error: "wizard.errors.signInAgain" };
+  const staff = user.role === "admin" ? await adminUser("contests.manage") : null;
+  if (!staff && user.role !== "client") return { ok: false, error: "wizard.errors.signInAgain" };
   const contest = await contestRepository().findContest(contestId);
-  if (!contest || contest.clientId !== user.id || !contest.briefCompletion) return { ok: false, error: "wizard.errors.notSaved" };
+  if (!contest || (!staff && contest.clientId !== user.id) || !contest.briefCompletion) return { ok: false, error: "wizard.errors.notSaved" };
   if (!briefOpen(contest.status)) return { ok: false, error: "wizardV2.hub.notEditable" };
-  return { ok: true, contest, userId: user.id };
+  return { ok: true, contest, userId: user.id, isAdmin: Boolean(staff) };
 }
 
 /** The same kind of value as the stored field (text, tick, list, or the sliders' numbers), so nothing odd is saved. */
@@ -130,13 +134,16 @@ export async function v2RecordPhoto(input: { contestId: string; path: string; na
     if (typeof input.contestId === "string" && /^[0-9a-f-]{36}$/i.test(input.contestId)) await dropBriefUpload(input.contestId, String(input.path));
     return { ok: false, error: { key: own.error } };
   }
-  return saveBriefUpload(own.contest.id, { path: String(input.path), name: String(input.name), type: String(input.type), size: Number(input.size), isCurrentLogo: input.isCurrentLogo === true });
+  const res = await saveBriefUpload(own.contest.id, { path: String(input.path), name: String(input.name), type: String(input.type), size: Number(input.size), isCurrentLogo: input.isCurrentLogo === true });
+  if (res.ok && own.isAdmin) await audit(own.userId, "add_contest_files", "contest", own.contest.id, { count: 1, names: [String(input.name).slice(0, 200)], status: own.contest.status });
+  return res;
 }
 
 export async function v2RemovePhoto(input: { contestId: string; fileId: string }): Promise<FileResult> {
   const own = await ownBrief(input.contestId);
   if (!own.ok) return { ok: false, error: { key: own.error } };
-  await deleteBriefFile(own.contest.id, String(input.fileId));
+  const gone = await deleteBriefFile(own.contest.id, String(input.fileId));
+  if (own.isAdmin) await audit(own.userId, "remove_contest_file", "contest", own.contest.id, { name: gone?.name ?? null });
   return { ok: true };
 }
 
