@@ -42,7 +42,8 @@ describe("saving a part after paying", () => {
     expect(a).toContain(".update({ ...briefColumns(brief), ...(extraAnswers ? { extra_answers: extraAnswers } : {}) })");
     expect(a).toContain('.in("status", [...BRIEF_OPEN_STATUSES])');
     expect(read("src/lib/onboarding/brief-defaults.ts")).toContain('export const BRIEF_OPEN_STATUSES = ["draft", "pending_payment", "open"] as const;');
-    expect(a).toContain("if (!contest || contest.clientId !== user.id || !contest.briefCompletion)");
+    expect(a).toContain("if (!contest || (!staff && contest.clientId !== user.id) || !contest.briefCompletion)");
+    expect(a).toContain(`const staff = user.role === "admin" ? await adminUser("contests.manage") : null;`);
     // Never the status, the order or the amounts (a bKash payment may be waiting).
     const cols = read("src/lib/contests/supabase-repository.ts").split("export function briefColumns")[1].split("export function briefDetailColumns")[0];
     for (const banned of ["status", "total_amount", "prize_amount", "service_fee_amount", "package", "duration_days"]) expect(cols, banned).not.toContain(`${banned}:`);

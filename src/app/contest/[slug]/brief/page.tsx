@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { notFound, redirect } from "next/navigation";
 import "@/components/brief-v3/brief-v3.css";
 import { MyBrief } from "@/components/brief-v3/my-brief";
+import { adminUser } from "@/lib/admin/core";
 import { getCurrentUser } from "@/lib/auth/session";
 import { briefConfig, briefPhotos, briefV3On, categoryOptions, editorStart, listBriefUpdates } from "@/lib/brief-v3/store";
 import { contestRepository } from "@/lib/contests/services";
@@ -17,7 +18,8 @@ export async function generateMetadata(): Promise<Metadata> {
 }
 
 /**
- * "Your brief" after paying (owner, 2026-11-08; Design/logocontest-onboarding MyBrief): only the contest's own client,
+ * "Your brief" after paying (owner, 2026-11-08; Design/logocontest-onboarding MyBrief): only the contest's own client
+ * (or staff with Contests › Manage),
  * only for a logo contest of the new wizard, only while Admin › Brief has the new brief on. Its edit and update work
  * while the contest can change; later the page is read-only.
  */
@@ -27,11 +29,13 @@ export default async function MyBriefPage({ params }: PageProps<"/contest/[slug]
   const user = await getCurrentUser();
   if (!user) redirect(`/login?as=client&next=${encodeURIComponent(`/contest/${slug}/brief`)}`);
   const { data: row } = await createAdminClient().from("contests").select("id, client_id").eq("slug", slug).maybeSingle();
-  if (!row || row.client_id !== user.id) notFound();
+  // Its client, or staff with Contests › Manage from Admin › contest › Edit details (owner, 2026-12-02).
+  const staff = row && row.client_id !== user.id && user.role === "admin" ? await adminUser("contests.manage") : null;
+  if (!row || (row.client_id !== user.id && !staff)) notFound();
   const contest = await contestRepository().findContest(row.id as string);
   if (!contest || contest.service !== "logo") notFound();
   // An older-wizard contest keeps its own "Edit details".
-  if (!contest.briefCompletion) redirect(`/client/contests/${contest.slug}`);
+  if (!contest.briefCompletion) redirect(staff ? `/dashboard/contests/${contest.slug}/edit` : `/client/contests/${contest.slug}`);
 
   const { t, locale } = await getI18n();
   const [{ categories }, s, updates, photos, initial] = await Promise.all([
@@ -54,7 +58,7 @@ export default async function MyBriefPage({ params }: PageProps<"/contest/[slug]
           photos={photos}
           photoLimits={{ maxFiles: s["limits.brief_max_files"], maxMb: s["limits.brief_file_max_mb"] }}
           updates={updates}
-          backHref={`/client/contests/${contest.slug}`}
+          backHref={staff ? `/admin/contests/${contest.slug}` : `/client/contests/${contest.slug}`}
         />
       </div>
     </div>
